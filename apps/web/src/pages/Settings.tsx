@@ -119,7 +119,7 @@ function OrgForm({ org, onSaved }: { org: Organisation; onSaved: () => void }) {
   const [f, setF] = useState({
     name: org.name, legal_name: blank(org.legal_name), gstin: blank(org.gstin), phone: blank(org.phone), email: blank(org.email),
     address_line1: blank(org.address_line1), address_line2: blank(org.address_line2), city: blank(org.city), state: blank(org.state),
-    pincode: blank(org.pincode), timezone: org.timezone,
+    pincode: blank(org.pincode), timezone: org.timezone, po_auto_approve_limit: String(org.po_auto_approve_limit ?? 0),
   });
   useEffect(() => { setF(x => ({ ...x, name: org.name })); }, [org.name]);
   const set = (k: keyof typeof f) => (v: string) => setF(x => ({ ...x, [k]: v }));
@@ -127,7 +127,7 @@ function OrgForm({ org, onSaved }: { org: Organisation; onSaved: () => void }) {
     await run(sb.from('organisations').update({
       name: f.name.trim(), legal_name: orNull(f.legal_name), gstin: orNull(f.gstin.toUpperCase()), phone: orNull(f.phone), email: orNull(f.email),
       address_line1: orNull(f.address_line1), address_line2: orNull(f.address_line2), city: orNull(f.city), state: orNull(f.state),
-      pincode: orNull(f.pincode), timezone: f.timezone,
+      pincode: orNull(f.pincode), timezone: f.timezone, po_auto_approve_limit: Math.max(0, Number(f.po_auto_approve_limit) || 0),
     }).eq('id', org.id));
     toast('Business details saved');
     onSaved();
@@ -147,6 +147,7 @@ function OrgForm({ org, onSaved }: { org: Organisation; onSaved: () => void }) {
         <Field label="City"><input className="input" value={f.city} onChange={e => set('city')(e.target.value)} /></Field>
         <Field label="State"><input className="input" value={f.state} onChange={e => set('state')(e.target.value)} /></Field>
         <Field label="PIN code"><input className="input" inputMode="numeric" value={f.pincode} onChange={e => set('pincode')(e.target.value)} /></Field>
+        <Field label="Approve purchase orders automatically up to (₹)" hint="0 means every order waits for approval"><input className="input text-right" type="number" min="0" step="any" value={f.po_auto_approve_limit} onChange={e => set('po_auto_approve_limit')(e.target.value)} /></Field>
       </FormGrid>
     </Section>
   );

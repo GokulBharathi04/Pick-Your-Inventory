@@ -8,7 +8,7 @@ export type Unit = { code: string; name: string; dimension: string; base_code: s
 export type Organisation = {
   id: string; name: string; legal_name: string | null; gstin: string | null; phone: string | null; email: string | null;
   address_line1: string | null; address_line2: string | null; city: string | null; state: string | null; pincode: string | null;
-  timezone: string; currency: string; is_active: boolean;
+  timezone: string; currency: string; is_active: boolean; po_auto_approve_limit: Num;
 };
 
 export type Outlet = {
@@ -169,6 +169,8 @@ export type PurchaseOrder = {
   status: PurchaseOrderStatus; order_date: string; expected_date: string | null; note: string | null; total_amount: Num; tax_amount: Num;
   created_by: string | null; submitted_at: string | null; decided_by: string | null; decided_at: string | null; decision_note: string | null;
   closed_at: string | null; close_reason: string | null; created_at: string;
+  sent_at: string | null; sent_by: string | null; sent_via: 'whatsapp' | 'print' | 'phone' | 'other' | null;
+  acknowledged_at: string | null; acknowledged_by: string | null; acknowledgement_note: string | null;
 };
 
 export type PurchaseOrderLine = {
@@ -180,12 +182,25 @@ export type GoodsReceipt = {
   id: string; organisation_id: string; outlet_id: string; vendor_id: string; purchase_order_id: string | null; grn_no: string | null;
   location_id: string; invoice_no: string | null; invoice_date: string | null; received_at: string; total_amount: Num; tax_amount: Num;
   note: string | null; received_by: string | null; voided_at: string | null; void_reason: string | null;
+  photo_path: string | null; signed_off_by: string | null; signed_off_at: string | null; sign_off_note: string | null;
 };
 
 export type GoodsReceiptLine = {
   id: string; receipt_id: string; purchase_order_line_id: string | null; item_id: string; pack_size_id: string | null; unit: string | null;
-  base_per_unit: Num; quantity: Num; rate: Num; gst_rate: Num | null; quantity_in_base: Num; amount: Num;
+  base_per_unit: Num; quantity: Num; rate: Num; gst_rate: Num | null; quantity_in_base: Num; rate_per_base: Num; amount: Num;
   pieces: Num | null; credited_in_base: Num | null;
+  rejected_quantity: Num; reject_reason: string | null; batch_no: string | null; expiry_date: string | null;
+};
+
+export type VendorReturn = {
+  id: string; organisation_id: string; outlet_id: string; vendor_id: string; goods_receipt_id: string | null; return_no: string | null;
+  location_id: string; returned_at: string; note: string | null; total_amount: Num; created_by: string | null;
+  voided_at: string | null; voided_by: string | null; void_reason: string | null; created_at: string;
+};
+
+export type VendorReturnLine = {
+  id: string; return_id: string; goods_receipt_line_id: string | null; item_id: string; pack_size_id: string | null; unit: string | null;
+  base_per_unit: Num; quantity: Num; rate: Num; reason: string; quantity_in_base: Num; amount: Num;
 };
 
 export type ReorderSuggestion = {

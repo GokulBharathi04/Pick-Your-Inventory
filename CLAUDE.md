@@ -33,6 +33,11 @@ Full plan: https://claude.ai/artifact/6zHm58Lw3aPEpcTSZ1y5DK. It is built module
 - Items have a `stock_unit` (kg, g, l, ml, pcs, dozen) for display and entry; stock is still held in `base_unit`. An item with `variable_weight` (whole chicken) is kept by weight with `alt_unit` pcs at a typical weight; its receipt lines record `pieces` and the actual weight, are priced per piece or per weight, and count against a by-the-piece order line by pieces (`credited_in_base`). `piece_weights(outlet)` gives the recent average weight per piece.
 - Vendor codes are given automatically per organisation (V0001, V0002, …) and can't be typed or changed.
 - Issues, returns, purchase orders and goods receipts are written only by their functions. Their tables are read-only to `authenticated`. Document numbers come from `private.next_doc_no` (ISS-, RET-, PO-, GRN-).
+- Rejections at receipt: a receipt line has an accepted `quantity` and a `rejected_quantity` with a `reject_reason`. Only the accepted part goes into stock and counts against the order. A delivery that leaves the order short, including one where everything was rejected, closes it unless the receiver keeps the rest on order. A receipt that touches no order line (extra items only) leaves the order as it was.
+- Returns to vendor (`public.vendor_returns`, RTV-) take stock out of a location that receives goods, capped at what the receipt line accepted (less earlier returns), valued at the receipt rate. Voiding a return reverses it; a receipt with standing returns can't be voided.
+- A purchase without an order waits for sign-off by someone with `purchase.approve` (`sign_off_goods_receipt`).
+- `organisations.po_auto_approve_limit`: an order whose total including GST is at or under it is approved on submit (0 turns it off). `purchase_orders` also has sent and acknowledged columns (`sent_at`, `sent_via`, `acknowledged_at`, …); the statuses are unchanged.
+- Delivery note photos live in the private `documents` bucket at `<organisation_id>/<outlet_id>/goods-receipts/`; `attach_goods_receipt_photo` records the path. Receipt lines also carry `batch_no` and `expiry_date`.
 
 ## Database rules (do not break these)
 

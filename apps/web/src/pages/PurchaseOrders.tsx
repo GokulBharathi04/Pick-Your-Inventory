@@ -6,9 +6,26 @@ import { navigate, useRoute } from '../lib/router';
 import { run, sb } from '../lib/supabase';
 import { addDays, fmtDate, fmtDateTime, fmtMoney, fmtQty, isoDay, toNum } from '../lib/format';
 import { stockUnit } from '../lib/units';
+import { orderMessage, vendorWhatsapp } from '../lib/whatsapp';
 import type { ItemOutletSettings, PurchaseOrder, PurchaseOrderLine, StorageLocation, VendorItem } from '../lib/types';
-import { Button, Checkbox, DataTable, ErrorNote, Field, FormGrid, Modal, Notice, PageHeader, ReasonModal, Select, StatusBadge, Toolbar, useToast } from '../components/ui';
+import { Badge, Button, Checkbox, DataTable, ErrorNote, Field, FormGrid, Modal, Notice, PageHeader, ReasonModal, Select, StatusBadge, Toolbar, useToast } from '../components/ui';
 import { ItemSelect, NeedsOutlet, PurchaseUnitSelect, ReceivingSelect, VendorSelect, parsePurchaseUnit, purchaseUnitValue } from '../components/inputs';
+
+// An approved order shows how far it has got with the vendor.
+export function OrderStatus({ po }: { po: PurchaseOrder }) {
+  if (po.status === 'approved') {
+    if (po.acknowledged_at) return <Badge tone="teal">Acknowledged</Badge>;
+    if (po.sent_at) return <Badge tone="blue">Sent</Badge>;
+  }
+  return <StatusBadge status={po.status} />;
+}
+
+// Submitting may approve the order straight away (within the organisation's limit), so read it back.
+async function submitOrder(id: string): Promise<string> {
+  await run(sb.rpc('submit_purchase_order', { p_purchase_order_id: id }));
+  const { status } = await run<{ status: string }>(sb.from('purchase_orders').select('status').eq('id', id).single());
+  return status === 'approved' ? 'Order approved automatically (within your limit)' : 'Order submitted for approval';
+}
 
 export const OPEN_PO = ['draft', 'submitted', 'approved', 'partially_received'];
 
@@ -76,7 +93,7 @@ function PurchaseOrdersInner() {
           { label: 'Expected', render: o => fmtDate(o.expected_date) },
           { label: 'Items', num: true, render: o => q.data?.counts.get(o.id) ?? 0 },
           { label: 'Amount', num: true, render: o => fmtMoney(toNum(o.total_amount) + toNum(o.tax_amount)) },
-          { label: 'Status', render: o => <StatusBadge status={o.status} /> },
+          { label: 'Status', render: o => <OrderStatus po={o} /> },
         ]} />
       {editing && <OrderEditor order={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={id => { q.reload(); setOpenId(id); }} />}
       {openId && <OrderDetail id={openId} onClose={() => setOpenId(null)} onChanged={q.reload} onEdit={o => { setOpenId(null); setEditing(o); }} />}
@@ -162,8 +179,7 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
       }),
       p_expected_date: expected || null, p_note: note.trim() || null,
     }));
-    if (submit) await run(sb.rpc('submit_purchase_order', { p_purchase_order_id: id }));
-    toast(submit ? 'Order submitted for approval' : 'Draft saved');
+    toast(submit ? await submitOrder(id) : 'Draft saved');
     onSaved(id);
     onClose();
   });
@@ -224,7 +240,7 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
 // One order: lines, what has arrived, and the next step
 // ---------------------------------------------------------------------------
 function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: () => void; onChanged: () => void; onEdit: (o: PurchaseOrder) => void }) {
-  const { can } = useAccess();
+  const { can, org, outlet } = useAccess();
   const ref = useRefData();
   const toast = useToast();
   const { busy, error, act } = useAction();
@@ -236,13 +252,42 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
     return { po, lines };
   }, [id]);
   const [ask, setAsk] = useState<'reject' | 'cancel' | 'close' | null>(null);
+  const [askSent, setAskSent] = useState(false);
+  const [askVia, setAskVia] = useState(false);
   const po = q.data?.po;
   const lines = q.data?.lines ?? [];
   const refresh = () => { q.reload(); onChanged(); };
   const packName = (pid: string) => ref.packSize(pid)?.name;
 
-  const submit = () => act(async () => { await run(sb.rpc('submit_purchase_order', { p_purchase_order_id: id })); toast('Order submitted for approval'); refresh(); });
+  const submit = () => act(async () => { toast(await submitOrder(id)); refresh(); });
   const approve = () => act(async () => { await run(sb.rpc('decide_purchase_order', { p_purchase_order_id: id, p_approve: true })); toast('Order approved. It can now be sent to the vendor and received.'); refresh(); });
+
+  const markSent = (via: 'whatsapp' | 'print' | 'phone' | 'other') => act(async () => {
+    await run(sb.rpc('mark_purchase_order_sent', { p_purchase_order_id: id, p_via: via }));
+    toast('Marked as sent');
+    setAskSent(false);
+    setAskVia(false);
+    refresh();
+  });
+  const acknowledge = () => act(async () => {
+    await run(sb.rpc('mark_purchase_order_acknowledged', { p_purchase_order_id: id }));
+    toast('Marked as acknowledged');
+    refresh();
+  });
+  const vendor = po ? ref.vendor(po.vendor_id) : undefined;
+  const number = vendorWhatsapp(vendor);
+  const sendOnWhatsApp = () => {
+    if (!po || !number) return;
+    const text = orderMessage(po, lines, org?.organisation_name ?? '', outlet?.name ?? '', ref.location(po.deliver_to_location_id)?.name ?? '',
+      itemId => ref.item(itemId)?.name ?? 'Item', l => lineQty(l.quantity, l.pack_size_id, l.unit, packName));
+    window.open(`https://wa.me/${number}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    void markSent('whatsapp');
+  };
+  const printOrder = () => {
+    window.open(`${window.location.pathname}#/print/purchase-order/${id}`, '_blank');
+    setAskSent(true);
+  };
+  const sendable = !!po && can('purchase.order') && ['approved', 'partially_received'].includes(po.status);
 
   const asks = useMemo(() => ({
     reject: { title: 'Send this order back', label: 'What needs changing?', confirm: 'Send back', rpc: 'decide_purchase_order', args: (r: string) => ({ p_purchase_order_id: id, p_approve: false, p_note: r }), done: 'Order sent back to draft' },
@@ -252,7 +297,7 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
 
   return (
     <Modal open size="xl" onClose={onClose}
-      title={po ? <>{po.po_no} · {ref.vendor(po.vendor_id)?.name} <StatusBadge status={po.status} /></> : 'Purchase order'}
+      title={po ? <>{po.po_no} · {ref.vendor(po.vendor_id)?.name} <OrderStatus po={po} /></> : 'Purchase order'}
       footer={po && <>
         {can('purchase.order') && ['draft', 'submitted', 'approved'].includes(po.status) && <Button variant="danger" className="mr-auto" onClick={() => setAsk('cancel')}>Cancel order</Button>}
         {can('purchase.approve') && po.status === 'partially_received' && <Button variant="danger" className="mr-auto" onClick={() => setAsk('close')}>Close short</Button>}
@@ -261,6 +306,11 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
         {can('purchase.order') && po.status === 'draft' && <Button busy={busy} onClick={() => void submit()}>Submit for approval</Button>}
         {can('purchase.approve') && po.status === 'submitted' && <Button variant="secondary" onClick={() => setAsk('reject')}>Send back</Button>}
         {can('purchase.approve') && po.status === 'submitted' && <Button busy={busy} onClick={() => void approve()}>Approve</Button>}
+        {sendable && !po.acknowledged_at && <Button variant="secondary" busy={busy} onClick={() => void acknowledge()}>Mark acknowledged</Button>}
+        {sendable && <Button variant="secondary" onClick={printOrder}>Print or save as PDF</Button>}
+        {sendable && !number && <span className="self-center text-xs text-muted">Add the vendor's WhatsApp number</span>}
+        {sendable && <Button variant="secondary" disabled={!number} onClick={sendOnWhatsApp}>Send on WhatsApp</Button>}
+        {sendable && !po.sent_at && <Button variant="secondary" onClick={() => setAskVia(true)}>Mark as sent</Button>}
         {can('purchase.receive') && ['approved', 'partially_received'].includes(po.status) && <Button onClick={() => navigate(`/receipts?po=${po.id}`)}>Receive goods</Button>}
       </>}>
       <ErrorNote error={error ?? q.error} />
@@ -272,6 +322,10 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
             {po.note && ` · ${po.note}`}
           </p>
           {po.decision_note && <Notice tone={po.status === 'draft' ? 'warn' : 'info'}>{po.status === 'draft' ? 'Sent back: ' : 'Approver’s note: '}{po.decision_note}</Notice>}
+          {po.sent_at && <p className="mb-3 text-sm text-muted">
+            Sent {po.sent_via === 'whatsapp' ? 'on WhatsApp' : po.sent_via === 'print' ? 'by print' : po.sent_via === 'phone' ? 'by phone' : ''} {fmtDateTime(po.sent_at)}
+            {po.acknowledged_at && ` · acknowledged ${fmtDateTime(po.acknowledged_at)}`}{po.acknowledgement_note && ` · ${po.acknowledgement_note}`}
+          </p>}
           {po.close_reason && <Notice tone="warn">{po.status === 'cancelled' ? 'Cancelled' : 'Closed short'}: {po.close_reason}</Notice>}
           <DataTable rows={lines} rowKey={l => l.id} empty="No items"
             columns={[
@@ -294,6 +348,20 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
               <td />
             </tr>} />
         </>
+      )}
+      {askSent && (
+        <Modal open title="Mark as sent?" onClose={() => setAskSent(false)}
+          footer={<><Button variant="secondary" onClick={() => setAskSent(false)}>Not yet</Button><Button busy={busy} onClick={() => void markSent('print')}>Mark as sent</Button></>}>
+          <p className="text-sm">Once you have printed it or saved the PDF and given it to the vendor, mark the order as sent so everyone can see it has gone out.</p>
+        </Modal>
+      )}
+      {askVia && (
+        <Modal open title="How did you send it?" onClose={() => setAskVia(false)}
+          footer={<><Button variant="secondary" onClick={() => setAskVia(false)}>Cancel</Button>
+            <Button variant="secondary" busy={busy} onClick={() => void markSent('other')}>Other</Button>
+            <Button busy={busy} onClick={() => void markSent('phone')}>By phone</Button></>}>
+          <p className="text-sm">Tell everyone the order has gone out to the vendor. Use this when you called the vendor or sent it some other way.</p>
+        </Modal>
       )}
       {ask && (
         <ReasonModal open title={asks[ask].title} label={asks[ask].label} confirmLabel={asks[ask].confirm} danger={ask !== 'reject'} onClose={() => setAsk(null)}
