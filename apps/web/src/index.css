@@ -41,3 +41,17 @@
   .num { @apply text-right tabular-nums whitespace-nowrap; }
   .table th.num { @apply text-right; }
 }
+
+/* Print views (purchase order): A4, no app chrome, no screen padding. */
+.print-table th { @apply border-y border-ink px-2 py-1.5 text-xs font-semibold; }
+.print-table td { @apply border-b border-line px-2 py-1.5 align-top; }
+
+@media print {
+  @page { size: A4; margin: 12mm; }
+  html, body, #root { height: auto; background: white; }
+  body { font-size: 12px; }
+  .no-print { display: none !important; }
+  .print-sheet { max-width: none; padding: 0; margin: 0; }
+  .print-table thead { display: table-header-group; }
+  .print-table tr { break-inside: avoid; }
+}

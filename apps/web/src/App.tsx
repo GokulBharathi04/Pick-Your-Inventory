@@ -29,6 +29,8 @@ import Issues from './pages/Issues';
 import Reorder from './pages/Reorder';
 import PurchaseOrders from './pages/PurchaseOrders';
 import Receipts from './pages/Receipts';
+import VendorReturns from './pages/VendorReturns';
+import PurchaseOrderPrint from './pages/PurchaseOrderPrint';
 
 // Screens for each side-menu tab (public.app_tabs). Tabs without a screen yet
 // (such as the audit log) stay hidden.
@@ -44,6 +46,7 @@ const screens: Record<string, ComponentType> = {
   reorder: Reorder,
   purchase_orders: PurchaseOrders,
   receipts: Receipts,
+  vendor_returns: VendorReturns,
   counts: Counts,
   menu: Menu,
   production: Production,
@@ -87,9 +90,16 @@ function Root() {
   }
   return (
     <RefDataProvider>
-      <Shell />
+      <Routed />
     </RefDataProvider>
   );
+}
+
+// The print views stand alone, with no side menu or header.
+function Routed() {
+  const route = useRoute();
+  if (route.segments[0] === 'print' && route.segments[1] === 'purchase-order' && route.segments[2]) return <PurchaseOrderPrint id={route.segments[2]} />;
+  return <Shell />;
 }
 
 function Shell() {
