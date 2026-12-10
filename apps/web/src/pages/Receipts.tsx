@@ -59,7 +59,7 @@ function ReceiptsInner() {
           { label: 'Receipt', render: r => <span className="font-medium">{r.grn_no}</span> },
           { label: 'Received', render: r => <>{fmtDateTime(r.received_at)}<div className="text-xs text-muted">{people.get(r.received_by ?? '') || ''}</div></> },
           { label: 'Vendor', render: r => ref.vendor(r.vendor_id)?.name },
-          { label: 'Order', render: r => (r.purchase_order_id ? q.data?.poNo.get(r.purchase_order_id) : <><span className="text-muted">No order</span>{needsSignOff(r) && <div className="mt-0.5"><Badge tone="amber">Waiting for sign-off</Badge></div>}</>) },
+          { label: 'Order', render: r => (r.purchase_order_id ? <>{q.data?.poNo.get(r.purchase_order_id)}<PartialBadge r={r} block /></> : <><span className="text-muted">No order</span>{needsSignOff(r) && <div className="mt-0.5"><Badge tone="amber">Waiting for sign-off</Badge></div>}</>) },
           { label: 'Invoice', render: r => <>{r.invoice_no ?? '—'}{r.invoice_date && <div className="text-xs text-muted">{fmtDate(r.invoice_date)}</div>}</> },
           { label: 'Delivered to', render: r => ref.location(r.location_id)?.name },
           { label: 'Amount', num: true, render: r => fmtMoney(toNum(r.total_amount) + toNum(r.tax_amount)) },
@@ -78,6 +78,13 @@ function ReceiptsInner() {
         }} />
     </div>
   );
+}
+
+// Each receipt against an order says whether it left something on order or completed the order.
+function PartialBadge({ r, block }: { r: GoodsReceipt; block?: boolean }) {
+  if (r.voided_at || r.is_partial === null || r.is_partial === undefined) return null;
+  const badge = r.is_partial ? <Badge tone="amber">Partial receipt</Badge> : <Badge tone="green">Completes the order</Badge>;
+  return block ? <div className="mt-0.5">{badge}</div> : badge;
 }
 
 // A purchase made without an order waits for a manager to check it.
@@ -125,7 +132,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
   const [invoiceDate, setInvoiceDate] = useState(isoDay());
   const [when, setWhen] = useState(localDateTimeValue());
   const [note, setNote] = useState('');
-  const [keepOpen, setKeepOpen] = useState(false);
+  const [finalDelivery, setFinalDelivery] = useState(false);
   const [lines, setLines] = useState<Line[]>([]);
   const [photo, setPhoto] = useState<File | null>(null);
   const setLine = (key: number, patch: Partial<Line>) => setLines(ls => ls.map(l => (l.key === key ? { ...l, ...patch } : l)));
@@ -143,7 +150,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
   useEffect(() => {
     if (mode !== 'order') return;
     if (po) { setVendorId(po.vendor_id); setStoreId(po.deliver_to_location_id); }
-    setKeepOpen(false);
+    setFinalDelivery(false);
     setLines((poLinesQ.data ?? []).map((l, i) => {
       const it = ref.item(l.item_id);
       const remaining = round6(Math.max(toNum(l.quantity_in_base) - toNum(l.received_in_base), 0) / toNum(l.base_per_unit));
@@ -170,7 +177,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
 
   const switchMode = (m: string) => {
     setMode(m);
-    setKeepOpen(false);
+    setFinalDelivery(false);
     if (m === 'direct') { setOrderId(''); setLines([blankLine()]); }
     else setLines([]);
   };
@@ -202,6 +209,9 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
   const tax = filled.reduce((s, r) => s + (r.billQty * toNum(r.l.rate) * toNum(r.l.gst)) / 100, 0);
   const orderRows = rows.filter(r => r.l.poLineId && r.l.remaining !== undefined);
   const short = mode === 'order' && orderRows.some(r => (r.inOrderUnit ?? 0) < (r.l.remaining ?? 0) - 1e-6);
+  // Final delivery closes the order only if this receipt has something against an order line
+  // (the server ignores it on a receipt of extra items only), so it is offered only then.
+  const closesShort = short && finalDelivery && orderRows.some(r => r.entered);
   const extra = mode === 'order' && filled.some(r => !r.l.poLineId || (r.inOrderUnit ?? 0) > (r.l.remaining ?? 0) + 1e-6);
 
   const save = () => act(async () => {
@@ -230,7 +240,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
         return { purchase_order_line_id: l.poLineId, item_id: l.itemId, pack_size_id: p.packSizeId, unit: p.unit, quantity: toNum(l.qty), rate, gst_rate, ...rejected, ...batch };
       }),
       p_purchase_order_id: mode === 'order' ? orderId : null, p_invoice_no: invoiceNo.trim() || null, p_invoice_date: invoiceDate || null,
-      p_note: note.trim() || null, p_received_at: new Date(when).toISOString(), p_keep_open: keepOpen,
+      p_note: note.trim() || null, p_received_at: new Date(when).toISOString(), p_final_delivery: closesShort,
     }));
     // The photo goes up after the receipt is posted; if it fails the receipt stays.
     let photoFailed = false;
@@ -239,7 +249,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
     }
     toast(photoFailed
       ? "Receipt posted. The photo didn't upload — add it from the receipt."
-      : `Received ${filled.length} item${filled.length > 1 ? 's' : ''} at ${ref.location(storeId)?.name}${short ? (keepOpen ? '. The rest stays on order.' : '. The order is closed; the rest is no longer expected.') : ''}`);
+      : `Received ${filled.length} item${filled.length > 1 ? 's' : ''} at ${ref.location(storeId)?.name}${short ? (closesShort ? '. The order is closed; the rest is no longer expected.' : '. The rest stays on order.') : ''}`);
     onSaved(id);
     onClose();
   });
@@ -340,8 +350,8 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
       {extra && <div className="mt-3"><Notice tone="info">Some items are more than was ordered, or not on the order. They are received as extra.</Notice></div>}
       {short && (
         <div className="mt-3">
-          <Notice tone="warn">Less than was ordered has come. Posting this receipt completes the order and the rest is no longer expected, unless more is coming.</Notice>
-          <Checkbox label="More is coming: keep the rest on order" checked={keepOpen} onChange={setKeepOpen} />
+          <Notice tone="info">Less than was ordered has come. The rest stays on order for a later delivery.</Notice>
+          {orderRows.some(r => r.entered) && <Checkbox label="Final delivery — the rest won’t come" checked={finalDelivery} onChange={setFinalDelivery} />}
         </div>
       )}
     </Modal>
@@ -381,7 +391,7 @@ function ReceiptDetail({ id, onClose, onChanged }: { id: string; onClose: () => 
   const signedBy = r?.signed_off_by ? people.get(r.signed_off_by) : '';
 
   return (
-    <Modal open size="lg" onClose={onClose} title={r ? <>{r.grn_no} · {ref.vendor(r.vendor_id)?.name} {r.voided_at && <Badge tone="red">Voided</Badge>}</> : 'Goods receipt'}
+    <Modal open size="lg" onClose={onClose} title={r ? <>{r.grn_no} · {ref.vendor(r.vendor_id)?.name} {r.voided_at && <Badge tone="red">Voided</Badge>}<PartialBadge r={r} /></> : 'Goods receipt'}
       footer={<>
         {r && !r.voided_at && can('purchase.receive') && <Button variant="secondary" className="mr-auto" onClick={() => { navigate(`/vendor-returns?receipt=${r.id}`); onClose(); }}>Return goods</Button>}
         {r && needsSignOff(r) && can('purchase.approve') && <Button onClick={() => setSigning(true)}>Sign off</Button>}

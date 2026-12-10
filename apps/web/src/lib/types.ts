@@ -183,6 +183,8 @@ export type GoodsReceipt = {
   location_id: string; invoice_no: string | null; invoice_date: string | null; received_at: string; total_amount: Num; tax_amount: Num;
   note: string | null; received_by: string | null; voided_at: string | null; void_reason: string | null;
   photo_path: string | null; signed_off_by: string | null; signed_off_at: string | null; sign_off_note: string | null;
+  // Against an order: true if something was still open after this receipt. Null without an order.
+  is_partial: boolean | null;
 };
 
 export type GoodsReceiptLine = {
