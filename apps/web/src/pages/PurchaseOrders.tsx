@@ -245,17 +245,21 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
   const toast = useToast();
   const { busy, error, act } = useAction();
   const q = useLoad(async () => {
-    const [po, lines] = await Promise.all([
+    const [po, lines, receipts] = await Promise.all([
       run<PurchaseOrder>(sb.from('purchase_orders').select('*').eq('id', id).single()),
       run<PurchaseOrderLine[]>(sb.from('purchase_order_lines').select('*').eq('purchase_order_id', id).order('created_at')),
+      run<{ id: string }[]>(sb.from('goods_receipts').select('id').eq('purchase_order_id', id).is('voided_at', null)),
     ]);
-    return { po, lines };
+    return { po, lines, hasReceipt: receipts.length > 0 };
   }, [id]);
   const [ask, setAsk] = useState<'reject' | 'cancel' | 'close' | null>(null);
   const [askSent, setAskSent] = useState(false);
   const [askVia, setAskVia] = useState(false);
   const po = q.data?.po;
   const lines = q.data?.lines ?? [];
+  // Something has come against it (even if all of it was rejected): it can be closed short, not cancelled.
+  const hasReceipt = !!q.data?.hasReceipt;
+  const closable = !!po && (po.status === 'partially_received' || (po.status === 'approved' && hasReceipt));
   const refresh = () => { q.reload(); onChanged(); };
   const packName = (pid: string) => ref.packSize(pid)?.name;
 
@@ -299,8 +303,8 @@ function OrderDetail({ id, onClose, onChanged, onEdit }: { id: string; onClose: 
     <Modal open size="xl" onClose={onClose}
       title={po ? <>{po.po_no} · {ref.vendor(po.vendor_id)?.name} <OrderStatus po={po} /></> : 'Purchase order'}
       footer={po && <>
-        {can('purchase.order') && ['draft', 'submitted', 'approved'].includes(po.status) && <Button variant="danger" className="mr-auto" onClick={() => setAsk('cancel')}>Cancel order</Button>}
-        {can('purchase.approve') && po.status === 'partially_received' && <Button variant="danger" className="mr-auto" onClick={() => setAsk('close')}>Close short</Button>}
+        {can('purchase.order') && ['draft', 'submitted', 'approved'].includes(po.status) && !hasReceipt && <Button variant="danger" className="mr-auto" onClick={() => setAsk('cancel')}>Cancel order</Button>}
+        {can('purchase.approve') && closable && <Button variant="danger" className="mr-auto" onClick={() => setAsk('close')}>Close short</Button>}
         <Button variant="secondary" onClick={onClose}>Close</Button>
         {can('purchase.order') && po.status === 'draft' && <Button variant="secondary" onClick={() => onEdit(po)}>Edit</Button>}
         {can('purchase.order') && po.status === 'draft' && <Button busy={busy} onClick={() => void submit()}>Submit for approval</Button>}

@@ -185,7 +185,7 @@ select lives_ok($$
     jsonb_build_array(
       jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po1', 'Rice'), 'quantity', 20),
       jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po1', 'Tomato'), 'quantity', 0)),
-    pg_temp.ref('po1'), 'INV-101', current_date, p_keep_open => true)
+    pg_temp.ref('po1'), 'INV-101', current_date)
 $$, 'the storekeeper receives 20 kg of rice, the tomatoes have not come, and the rest stays on order');
 
 select is(pg_temp.on_hand('Rice'), 20000::numeric, 'the store now holds 20 kg of rice');
@@ -419,15 +419,15 @@ select lives_ok($$
       jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po2', 'Whole chicken'),
                          'pieces', 10, 'weight', 12.4, 'weight_unit', 'kg', 'unit', 'pcs'),
       jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po2', 'Rice'), 'quantity', 8)),
-    pg_temp.ref('po2'), 'INV-201', current_date)
-$$, '10 chickens weighing 12.4 kg and 8 of the 10 kg of rice arrive at the kitchen');
+    pg_temp.ref('po2'), 'INV-201', current_date, p_final_delivery => true)
+$$, '10 chickens weighing 12.4 kg and 8 of the 10 kg of rice arrive at the kitchen, marked as the final delivery');
 
 select is(pg_temp.kitchen_on_hand('Whole chicken'), 12400::numeric, 'the kitchen holds 12.4 kg of chicken: stock follows the actual weight');
 select is((select value from public.stock_ledger where source_id = pg_temp.ref('grn3') and item_id = pg_temp.item('Whole chicken')),
           2500.00::numeric, 'it is valued at 10 pieces × ₹250 = ₹2,500');
 select is((select received_in_base from public.purchase_order_lines where id = pg_temp.po_line('po2', 'Whole chicken')),
           12000::numeric, 'the order counts chicken by the piece: all 10 arrived');
-select is(pg_temp.po_status('po2'), 'closed', 'a delivery that comes short closes the order');
+select is(pg_temp.po_status('po2'), 'closed', 'a final delivery that comes short closes the order');
 select ok((select close_reason from public.purchase_orders where id = pg_temp.ref('po2')) ~ '^Delivered short \(GRN-[0-9]+\)$',
           'the order says which receipt came short');
 select is((select on_order from public.planning_stock

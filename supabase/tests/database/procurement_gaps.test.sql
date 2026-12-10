@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(123);
+select plan(165);
 
 -- ---------------------------------------------------------------------------
 -- Setup (as postgres)
@@ -143,8 +143,8 @@ select lives_ok($$
     'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
     jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po1', 'Rice'),
                                          'quantity', 18, 'rejected_quantity', 2, 'reject_reason', 'Damaged')),
-    pg_temp.ref('po1'), 'INV-301', current_date)
-$$, '18 kg of the 20 kg of rice are accepted and 2 kg rejected as damaged');
+    pg_temp.ref('po1'), 'INV-301', current_date, p_final_delivery => true)
+$$, '18 kg of the 20 kg of rice are accepted and 2 kg rejected as damaged, as the final delivery');
 
 select is(pg_temp.on_hand('Rice'), 18000::numeric, 'only the accepted 18 kg went into stock');
 select is((select received_in_base from public.purchase_order_lines where id = pg_temp.po_line('po1', 'Rice')),
@@ -153,7 +153,7 @@ select is((select rejected_quantity from public.goods_receipt_lines where receip
           2::numeric, 'the line records 2 kg rejected');
 select is((select reject_reason from public.goods_receipt_lines where receipt_id = pg_temp.ref('grn1')),
           'Damaged', 'and why');
-select is(pg_temp.po_status('po1'), 'closed', 'rejected goods leave the order short, so it closes short');
+select is(pg_temp.po_status('po1'), 'closed', 'final delivery with rejected goods closes the order short');
 
 -- A purchase without an order: oil with batch and expiry, and a crate of tomatoes rejected whole.
 select lives_ok($$
@@ -222,7 +222,17 @@ select is((select count(*)::int from public.stock_ledger where source_id = pg_te
           0, 'it moves no stock');
 select is((select received_in_base from public.purchase_order_lines where id = pg_temp.po_line('po2', 'Whole chicken')),
           0::numeric, 'and counts nothing against the order');
-select is(pg_temp.po_status('po2'), 'closed', 'a delivery with everything rejected closes the order short');
+select is(pg_temp.po_status('po2'), 'approved', 'a delivery with everything rejected leaves the order open');
+select is((select to_jsonb(g)->>'is_partial' from public.goods_receipts g where g.id = pg_temp.ref('grn4')),
+          'true', 'and the receipt is labelled partial');
+
+set local request.jwt.claims to '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
+select throws_ok($$ select public.cancel_purchase_order(pg_temp.ref('po2'), 'Not needed') $$,
+  '55000', null, 'an order with a receipt against it cannot be cancelled');
+select lives_ok($$ select public.close_purchase_order(pg_temp.ref('po2'), 'Vendor stopped supplying') $$,
+  'the owner closes the still-approved order short');
+select is(pg_temp.po_status('po2'), 'closed', 'the order is closed');
+set local request.jwt.claims to '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
 
 -- Sign-off
 select throws_ok($$ select public.sign_off_goods_receipt(pg_temp.ref('grn2'), 'Checked') $$,
@@ -368,24 +378,24 @@ select is(public.decide_purchase_order(pg_temp.ref('po4'), true, 'OK'), 'approve
 set local request.jwt.claims to '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
 select is(pg_temp.po_status('po3'), 'approved', 'an order with nothing delivered stays approved');
 
--- Everything rejected, rest kept on order: the order stays open.
+-- Everything rejected: the order stays open for a later delivery.
 select lives_ok($$
   insert into t_ids select 'grn5', public.post_goods_receipt(
     'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
     jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po3', 'Rice'),
                                          'quantity', 0, 'rejected_quantity', 10, 'reject_reason', 'Wet')),
-    pg_temp.ref('po3'), p_keep_open => true)
-$$, 'a delivery rejected whole is posted with the rest kept on order');
+    pg_temp.ref('po3'))
+$$, 'a delivery rejected whole is posted');
 select is(pg_temp.po_status('po3'), 'approved', 'the order stays open');
 
--- Part accepted, part rejected, kept on order: the accepted part counts, the rest stays on order.
+-- Part accepted, part rejected: the accepted part counts, the rest stays on order.
 select lives_ok($$
   insert into t_ids select 'grn6', public.post_goods_receipt(
     'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
     jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po3', 'Rice'),
                                          'quantity', 4, 'rejected_quantity', 2, 'reject_reason', 'Wet')),
-    pg_temp.ref('po3'), p_keep_open => true)
-$$, 'part of a delivery is accepted and part rejected, kept on order');
+    pg_temp.ref('po3'))
+$$, 'part of a delivery is accepted and part rejected');
 select is(pg_temp.po_status('po3'), 'partially_received', 'the order is partly received');
 select is((select received_in_base from public.purchase_order_lines where id = pg_temp.po_line('po3', 'Rice')),
           4000::numeric, 'only the accepted 4 kg counts against it');
@@ -398,16 +408,22 @@ select lives_ok($$
     pg_temp.ref('po4'))
 $$, 'an item that is not on the order is received against it');
 select is(pg_temp.po_status('po4'), 'approved', 'a receipt of extra items only leaves the order open');
+select is((select to_jsonb(g)->>'is_partial' from public.goods_receipts g where g.id = pg_temp.ref('grn7')),
+          'true', 'and is labelled partial, since the order is still open');
 
--- Everything rejected, not kept on order: closed short, and voiding it opens the order again.
+-- Everything rejected on the final delivery: closed short, and voiding it opens the order again.
 select lives_ok($$
   insert into t_ids select 'grn8', public.post_goods_receipt(
     'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
     jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po4', 'Rice'),
                                          'quantity', 0, 'rejected_quantity', 10, 'reject_reason', 'Wet')),
-    pg_temp.ref('po4'))
-$$, 'a delivery rejected whole is posted');
+    pg_temp.ref('po4'), p_final_delivery => true)
+$$, 'a delivery rejected whole is posted as the final delivery');
 select is(pg_temp.po_status('po4'), 'closed', 'the order closes short');
+select ok((select close_reason from public.purchase_orders where id = pg_temp.ref('po4')) ~ '^Delivered short \(GRN-',
+          'with the receipt as the reason');
+select is((select to_jsonb(g)->>'is_partial' from public.goods_receipts g where g.id = pg_temp.ref('grn8')),
+          'false', 'the final receipt is not labelled partial');
 set local request.jwt.claims to '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
 select lives_ok($$ select public.void_goods_receipt(pg_temp.ref('grn8'), 'Entered by mistake') $$, 'that receipt is voided');
 select is(pg_temp.po_status('po4'), 'approved', 'and the order is open again');
@@ -529,6 +545,142 @@ set local request.jwt.claims to '{"sub":"22222222-2222-2222-2222-222222222222","
 select throws_ok($$ select public.mark_purchase_order_sent(pg_temp.ref('auto2'), 'print') $$,
   '42501', null, 'another organisation cannot mark this order sent');
 set local request.jwt.claims to '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
+
+-- ---------------------------------------------------------------------------
+-- D. Partial receipts: the rest stays on order unless it is the final delivery
+-- ---------------------------------------------------------------------------
+create function pg_temp.grn_partial(p_grn text) returns text language sql security definer as
+  $$ select to_jsonb(g)->>'is_partial' from public.goods_receipts g where g.id = (select id from t_ids where k = p_grn) $$;
+create function pg_temp.received(p_po text, p_item text) returns numeric language sql security definer as
+  $$ select received_in_base from public.purchase_order_lines where id = pg_temp.po_line(p_po, p_item) $$;
+
+-- Orders under the ₹5,000 limit set in section C are approved on submit.
+select lives_ok($$
+  insert into t_ids select 'po5', public.save_purchase_order(
+    null, 'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001',
+    'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(
+      jsonb_build_object('item_id', pg_temp.item('Rice'), 'unit', 'kg', 'quantity', 10),
+      jsonb_build_object('item_id', pg_temp.item('Tomato'), 'pack_size_id', 'aaaaaaaa-4000-0000-0000-000000000001', 'quantity', 2)));
+  insert into t_ids select k, public.save_purchase_order(
+    null, 'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001',
+    'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('item_id', pg_temp.item('Rice'), 'unit', 'kg', 'quantity', q)))
+  from (values ('po6', 3), ('po7', 10)) as x(k, q);
+  select public.submit_purchase_order(pg_temp.ref('po5'));
+  select public.submit_purchase_order(pg_temp.ref('po6'));
+  select public.submit_purchase_order(pg_temp.ref('po7'));
+$$, 'three orders are raised: rice and tomatoes, 3 kg of rice, and 10 kg of rice');
+select ok(pg_temp.po_status('po5') = 'approved' and pg_temp.po_status('po6') = 'approved' and pg_temp.po_status('po7') = 'approved',
+          'all three are approved');
+
+set local request.jwt.claims to '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
+
+-- Lines that did not come in this dispatch stay on order.
+select lives_ok($$
+  insert into t_ids select 'grn9', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po5', 'Rice'), 'quantity', 10)),
+    pg_temp.ref('po5'))
+$$, 'the rice comes but the tomatoes do not');
+select is(pg_temp.po_status('po5'), 'partially_received', 'missing lines stay on order: the order is partly received');
+select is(pg_temp.received('po5', 'Tomato'), 0::numeric, 'no tomatoes are counted against it');
+select is(pg_temp.grn_partial('grn9'), 'true', 'the receipt is labelled partial');
+
+-- Part of a line comes now, the rest later.
+select lives_ok($$
+  insert into t_ids select 'grn10', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po5', 'Tomato'), 'quantity', 1)),
+    pg_temp.ref('po5'))
+$$, 'one of the two crates of tomatoes comes');
+select is(pg_temp.po_status('po5'), 'partially_received', 'a partial line stays open');
+select is(pg_temp.received('po5', 'Tomato'), 10000::numeric, 'one crate (10 kg) is counted against it');
+select is(pg_temp.grn_partial('grn10'), 'true', 'that receipt is labelled partial too');
+
+select lives_ok($$
+  insert into t_ids select 'grn11', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po5', 'Tomato'), 'quantity', 1)),
+    pg_temp.ref('po5'))
+$$, 'the second crate comes later');
+select is(pg_temp.po_status('po5'), 'received', 'the next receipt completes the order');
+select is(pg_temp.grn_partial('grn11'), 'false', 'and is labelled as completing it');
+select ok(pg_temp.po_col('po5', 'close_reason') is null, 'nothing was closed short');
+
+-- Final delivery ticked when nothing is short: simply received.
+select lives_ok($$
+  insert into t_ids select 'grn12', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po6', 'Rice'), 'quantity', 3)),
+    pg_temp.ref('po6'), p_final_delivery => true)
+$$, 'all 3 kg come, marked as the final delivery');
+select is(pg_temp.po_status('po6'), 'received', 'final delivery with nothing short leaves the order received');
+select ok(pg_temp.po_col('po6', 'close_reason') is null, 'with no close reason');
+select is(pg_temp.grn_partial('grn12'), 'false', 'and the receipt completes the order');
+
+-- Voiding a partial receipt puts the order back as it was.
+select lives_ok($$
+  insert into t_ids select 'grn13', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po7', 'Rice'), 'quantity', 6)),
+    pg_temp.ref('po7'))
+$$, '6 of the 10 kg come');
+select is(pg_temp.po_status('po7'), 'partially_received', 'the order is partly received');
+
+-- A receipt without an order has no label.
+select lives_ok($$
+  insert into t_ids select 'grn14', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('item_id', pg_temp.item('Oil'), 'unit', 'l', 'quantity', 1, 'rate', 150)))
+$$, 'a litre of oil is bought without an order');
+select ok(pg_temp.grn_partial('grn14') is null, 'receipts without an order have no label');
+
+select throws_ok($$
+  select public.post_goods_receipt('aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001',
+    'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po7', 'Rice'), 'quantity', 4)),
+    pg_temp.ref('po7'), p_keep_open => true)
+$$, '42883', null, 'the old keep-open parameter is gone');
+
+set local request.jwt.claims to '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
+select lives_ok($$ select public.void_goods_receipt(pg_temp.ref('grn13'), 'Wrong order') $$, 'the owner voids the partial receipt');
+select is(pg_temp.po_status('po7'), 'approved', 'voiding a partial receipt puts the order back to approved');
+select ok(pg_temp.po_col('po7', 'close_reason') is null, 'and nothing is closed');
+
+-- Who can close short, and when.
+select throws_ok($$ select public.close_purchase_order(pg_temp.ref('po7'), 'Not coming') $$,
+  '55000', null, 'an approved order whose only receipt is void cannot be closed short');
+select lives_ok($$
+  insert into t_ids select k, public.save_purchase_order(
+    null, 'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001',
+    'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('item_id', pg_temp.item('Rice'), 'unit', 'kg', 'quantity', 2)))
+  from (values ('po8'), ('po9')) as x(k);
+  select public.submit_purchase_order(pg_temp.ref('po8'));
+  select public.submit_purchase_order(pg_temp.ref('po9'));
+$$, 'two more rice orders are raised and approved');
+select throws_ok($$ select public.close_purchase_order(pg_temp.ref('po8'), 'Not coming') $$,
+  '55000', null, 'an approved order with nothing received cannot be closed short');
+
+set local request.jwt.claims to '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
+select throws_ok($$ select public.close_purchase_order(pg_temp.ref('po8'), 'Not coming') $$,
+  '42501', null, 'a storekeeper cannot close an order short');
+select lives_ok($$
+  insert into t_ids select 'grn15', public.post_goods_receipt(
+    'aaaaaaaa-0000-0000-0000-0000000000a1', 'aaaaaaaa-5000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0001-0000000000a1',
+    jsonb_build_array(jsonb_build_object('purchase_order_line_id', pg_temp.po_line('po9', 'Rice'),
+                                         'quantity', 0, 'rejected_quantity', 2, 'reject_reason', 'Wet')),
+    pg_temp.ref('po9'))
+$$, 'the rice for the last order comes wet and is rejected whole');
+
+-- A manager's close short stands when a receipt is voided later.
+set local request.jwt.claims to '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
+select lives_ok($$ select public.close_purchase_order(pg_temp.ref('po9'), 'Vendor has no dry rice') $$,
+  'the owner closes it short');
+select lives_ok($$ select public.void_goods_receipt(pg_temp.ref('grn15'), 'Entered twice') $$, 'its receipt is voided later');
+select is(pg_temp.po_status('po9'), 'closed', 'voiding a receipt does not undo the manager''s close short');
+select is(pg_temp.po_col('po9', 'close_reason'), 'Vendor has no dry rice', 'and the reason is kept');
 
 select * from finish();
 
