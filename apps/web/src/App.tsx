@@ -25,6 +25,12 @@ import Menu from './pages/Menu';
 import Production from './pages/Production';
 import Sales from './pages/Sales';
 import Reports from './pages/Reports';
+import Issues from './pages/Issues';
+import Reorder from './pages/Reorder';
+import PurchaseOrders from './pages/PurchaseOrders';
+import Receipts from './pages/Receipts';
+import VendorReturns from './pages/VendorReturns';
+import PurchaseOrderPrint from './pages/PurchaseOrderPrint';
 
 // Screens for each side-menu tab (public.app_tabs). Tabs without a screen yet
 // (such as the audit log) stay hidden.
@@ -35,7 +41,12 @@ const screens: Record<string, ComponentType> = {
   stock: StockOnHand,
   adjustments: Adjustments,
   transfers: Transfers,
+  issues: Issues,
   wastage: Wastage,
+  reorder: Reorder,
+  purchase_orders: PurchaseOrders,
+  receipts: Receipts,
+  vendor_returns: VendorReturns,
   counts: Counts,
   menu: Menu,
   production: Production,
@@ -79,9 +90,16 @@ function Root() {
   }
   return (
     <RefDataProvider>
-      <Shell />
+      <Routed />
     </RefDataProvider>
   );
+}
+
+// The print views stand alone, with no side menu or header.
+function Routed() {
+  const route = useRoute();
+  if (route.segments[0] === 'print' && route.segments[1] === 'purchase-order' && route.segments[2]) return <PurchaseOrderPrint id={route.segments[2]} />;
+  return <Shell />;
 }
 
 function Shell() {
@@ -102,11 +120,13 @@ function Shell() {
     return out;
   }, [tabs]);
 
-  const key = route.segments[0] ?? 'home';
-  const tab = (tabsQ.data ?? []).find(t => t.key === key);
+  // The URL segment is the tab's path (/purchase-orders); the screen is found by the tab's key (purchase_orders).
+  const segment = route.segments[0] ?? '';
+  const tab = (tabsQ.data ?? []).find(t => t.path === '/' + segment);
+  const key = tab?.key ?? (segment || 'home');
   let Screen: ComponentType | undefined = screens[key];
   let allowed = !tab?.view_permission || can(tab.view_permission);
-  if (key === 'import') { Screen = ImportData; allowed = can('masters.edit') || can('stock.adjust'); }
+  if (key === 'import') { Screen = ImportData; allowed = can('masters.edit') || can('stock.adjust') || can('recipes.edit'); }
   if (key === 'stock' && route.segments[1] === 'card') { Screen = StockCard; allowed = can('stock.view'); }
 
   const name = access?.full_name || toUsername(access?.email);

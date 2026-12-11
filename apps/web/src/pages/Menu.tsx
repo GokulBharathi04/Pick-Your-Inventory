@@ -2,9 +2,10 @@ import { useMemo, useState } from 'react';
 import { useAccess } from '../lib/access';
 import { useRefData } from '../lib/refdata';
 import { useAction, useLoad } from '../lib/hooks';
+import { navigate } from '../lib/router';
 import { run, sb, selectAll } from '../lib/supabase';
 import { fmtMoney, fmtPct, fmtQty, toNum } from '../lib/format';
-import { defaultUnit, toBase } from '../lib/units';
+import { toBase, stockUnit } from '../lib/units';
 import type { Item, MenuCategory, MenuItem, MenuItemOutlet, Recipe, RecipeCost } from '../lib/types';
 import { Badge, Button, Checkbox, DataTable, ErrorNote, Field, FormGrid, Modal, PageHeader, Select, Tabs, Toolbar, useToast } from '../components/ui';
 import { RecipeEditor, RecipeStatus } from './Recipe';
@@ -44,6 +45,7 @@ export default function Menu() {
       <PageHeader title="Menu and recipes" subtitle="Dishes, what goes into them, and what they cost at this outlet"
         actions={can('recipes.edit') && tab === 'dishes' && <>
           <Button variant="secondary" onClick={() => setShowCats(true)}>Menu categories</Button>
+          <Button variant="secondary" onClick={() => navigate('/import?type=menu')}>Import</Button>
           <Button onClick={() => setEditing('new')}>Add dish</Button>
         </>} />
       <ErrorNote error={q.error} />
@@ -76,7 +78,7 @@ export default function Menu() {
               { label: 'How it’s used', render: i => (i.deduct_ingredients_on_sale ? 'Made to order' : 'Made in batches, kept in stock') },
               { label: 'Recipe', render: i => <RecipeStatus recipes={recipesFor({ prep: i.id })} /> },
               { label: 'Batch makes', num: true, render: i => { const c = activeCost({ prep: i.id }); return c ? fmtQty(c.yield_qty, i.base_unit) : '—'; } },
-              { label: `Cost per kg / l / pc`, num: true, render: i => { const c = activeCost({ prep: i.id }); return c ? fmtMoney(toNum(c.cost_per_unit) * toBase(i, 1, defaultUnit(i.base_unit), ref.units)) : '—'; } },
+              { label: `Cost per kg / l / pc`, num: true, render: i => { const c = activeCost({ prep: i.id }); return c ? fmtMoney(toNum(c.cost_per_unit) * toBase(i, 1, stockUnit(i), ref.units)) : '—'; } },
             ]} />
         </>
       )}
