@@ -4,6 +4,7 @@ import { useRefData } from '../lib/refdata';
 import { useAction, useLoad } from '../lib/hooks';
 import { navigate, useRoute } from '../lib/router';
 import { run, sb } from '../lib/supabase';
+import { useVendorTags } from '../lib/vendorTags';
 import { addDays, fmtDate, fmtDateTime, fmtMoney, fmtQty, isoDay, toNum } from '../lib/format';
 import { stockUnit } from '../lib/units';
 import { orderMessage, vendorWhatsapp } from '../lib/whatsapp';
@@ -140,7 +141,12 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
   const [allItems, setAllItems] = useState(false);
   const deliverTo = ref.location(storeId);
   const homeOf = (itemId: string) => receivedAt(homesQ.data?.get(itemId), ref.receivingLocations);
-  const itemFilter = (i: { id: string }) => allItems || !homesQ.data || belongsAt(homeOf(i.id), deliverTo, ref.receivingLocations);
+  const tags = useVendorTags(outletId);
+  const vendorName = ref.vendor(vendorId)?.name ?? '';
+  const itemFilter = (i: { id: string }) => tags.supplies(i.id, vendorId)
+    && (allItems || !homesQ.data || belongsAt(homeOf(i.id), deliverTo, ref.receivingLocations));
+  const unsupplied = (itemId: string) => !!vendorId && !!itemId && !tags.loading && !tags.supplies(itemId, vendorId);
+  const blocked = lines.some(l => unsupplied(l.itemId));
 
   const pricesQ = useLoad(async () => (vendorId
     ? run<VendorItem[]>(sb.from('vendor_items').select('*').eq('vendor_id', vendorId).is('valid_to', null))
@@ -189,11 +195,12 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
       footer={<>
         <span className="mr-auto self-center text-sm text-muted">Before GST {fmtMoney(subtotal)} · GST {fmtMoney(tax)} · <span className="font-semibold text-ink">Total {fmtMoney(subtotal + tax)}</span></span>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button variant="secondary" busy={busy} onClick={() => void save(false)}>Save draft</Button>
-        {can('purchase.order') && <Button busy={busy} onClick={() => void save(true)}>Save and submit</Button>}
+        <Button variant="secondary" busy={busy} disabled={blocked} onClick={() => void save(false)}>Save draft</Button>
+        {can('purchase.order') && <Button busy={busy} disabled={blocked} onClick={() => void save(true)}>Save and submit</Button>}
       </>}>
-      <ErrorNote error={error ?? pricesQ.error ?? homesQ.error} />
+      <ErrorNote error={error ?? pricesQ.error ?? homesQ.error ?? tags.error} />
       {order?.decision_note && <Notice tone="warn">Sent back: {order.decision_note}</Notice>}
+      {vendorId && !tags.loading && !tags.error && !tags.anyFor(vendorId) && <Notice tone="warn">No items are tagged for {vendorName} here. Add vendors on an item’s This outlet tab.</Notice>}
       <FormGrid cols={4}>
         <Field label="Vendor"><VendorSelect value={vendorId} onChange={setVendorId} /></Field>
         <Field label="Deliver to"><ReceivingSelect value={storeId} onChange={setStoreId} /></Field>
@@ -201,7 +208,7 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
         <Field label="Note"><input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="Optional" /></Field>
       </FormGrid>
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
-        <span>{allItems ? 'Showing every item.' : `Showing items kept at ${deliverTo?.name ?? 'this location'}.`}</span>
+        <span>{allItems ? `Showing every item ${vendorName || 'the vendor'} supplies here.` : `Showing items kept at ${deliverTo?.name ?? 'this location'}.`}</span>
         <Checkbox label="Show all items" checked={allItems} onChange={setAllItems} />
       </div>
       <div className="mt-3 flex flex-col gap-2">
@@ -214,8 +221,8 @@ function OrderEditor({ order, onClose, onSaved }: { order: PurchaseOrder | null;
           const pieces = typical && l.pu && !l.pu.startsWith('pack:') ? toNum(l.qty) * toNum(ref.units.find(u => u.code === l.pu && u.base_code === 'pcs')?.factor_to_base) : 0;
           return (
             <div key={l.key} className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[1fr_250px_120px_90px_110px_auto]">
-              <Field label="Item" hint={elsewhere ? `Usually received at ${home ? ref.location(home)?.name : 'the store'}` : l.itemId && vendorId && !sells ? 'This vendor has no price for it' : undefined}>
-                <ItemSelect value={l.itemId} onChange={id => pickItem(l.key, id)} filter={itemFilter} />
+              <Field label="Item" hint={unsupplied(l.itemId) ? `${vendorName} doesn’t supply this item here` : elsewhere ? `Usually received at ${home ? ref.location(home)?.name : 'the store'}` : l.itemId && vendorId && !sells ? 'This vendor has no price for it' : undefined}>
+                <ItemSelect value={l.itemId} onChange={id => pickItem(l.key, id)} filter={itemFilter} disabled={!vendorId} placeholder={vendorId ? undefined : 'Choose a vendor first'} />
               </Field>
               <Field label="Quantity" hint={pieces > 0 ? `About ${fmtQty(pieces * typical, it?.base_unit)}; the actual weight is recorded on receipt` : undefined}>
                 <div className="flex gap-1.5">

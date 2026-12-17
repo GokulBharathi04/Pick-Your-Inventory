@@ -4,6 +4,7 @@ import { useRefData } from '../lib/refdata';
 import { useAction, useLoad } from '../lib/hooks';
 import { navigate, useRoute } from '../lib/router';
 import { run, sb } from '../lib/supabase';
+import { useVendorTags } from '../lib/vendorTags';
 import { photoUrl, shrinkImage, uploadReceiptPhoto } from '../lib/photos';
 import { addDays, dayStart, fmtDate, fmtDateTime, fmtMoney, fmtNum, fmtQty, isoDay, localDateTimeValue, toNum } from '../lib/format';
 import { round6, stockUnit, unitsFor } from '../lib/units';
@@ -127,6 +128,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
   const [mode, setMode] = useState('order');
   const [orderId, setOrderId] = useState(poId ?? '');
   const [vendorId, setVendorId] = useState('');
+  const tags = useVendorTags(outletId);
   const [storeId, setStoreId] = useState(ref.receivingLocations.find(l => l.is_active)?.id ?? '');
   const [invoiceNo, setInvoiceNo] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(isoDay());
@@ -287,7 +289,7 @@ function ReceiveGoods({ poId, onClose, onSaved }: { poId: string | null; onClose
             ? <Field label="Item" hint={`Ordered ${l.orderedLabel}; still to come ${fmtNum(l.remaining ?? 0, 3)}`}>
                 <div className="input flex items-center bg-slate-50">{it?.name}</div>
               </Field>
-            : <Field label={mode === 'order' ? 'Extra item (not on the order)' : 'Item'}><ItemSelect value={l.itemId} onChange={id => pickItem(l.key, id)} /></Field>;
+            : <Field label={mode === 'order' ? 'Extra item (not on the order)' : 'Item'}><ItemSelect value={l.itemId} onChange={id => pickItem(l.key, id)} disabled={!vendorId} placeholder={vendorId ? undefined : 'Choose a vendor first'} filter={i => tags.supplies(i.id, vendorId)} /></Field>;
           const remove = !l.poLineId ? <Button variant="ghost" onClick={() => setLines(ls => ls.filter(x => x.key !== l.key))}>Remove</Button> : <span />;
           const gst = <Field label="GST %"><input className="input text-right" type="number" min="0" max="100" step="any" value={l.gst} disabled={!it} onChange={e => setLine(l.key, { gst: e.target.value })} /></Field>;
           const amount = <div className="pb-2 text-right text-sm tabular-nums">{fmtMoney(billQty * toNum(l.rate))}</div>;

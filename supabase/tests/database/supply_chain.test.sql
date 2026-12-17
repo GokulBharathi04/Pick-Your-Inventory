@@ -70,6 +70,11 @@ select 'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-5000-0000-0000-00000000
        case when i.name = 'Rice' then 80 else 400 end
 from public.items i where i.name in ('Rice', 'Tomato');
 
+-- Every item is tagged for the vendor at the outlet (orders and receipts are limited to tagged vendors).
+insert into public.item_outlet_vendors (organisation_id, outlet_id, item_id, vendor_id)
+select organisation_id, 'aaaaaaaa-0000-0000-0000-0000000000a1', id, 'aaaaaaaa-5000-0000-0000-000000000001'
+from public.items where name in ('Rice', 'Oil', 'Tomato');
+
 insert into public.item_outlet_settings (organisation_id, outlet_id, item_id, preferred_vendor_id, reorder_level, reorder_qty, max_level)
 select organisation_id, 'aaaaaaaa-0000-0000-0000-0000000000a1', id, 'aaaaaaaa-5000-0000-0000-000000000001',
        case when name = 'Rice' then 5000 else 10000 end,
@@ -388,6 +393,11 @@ select lives_ok($$
   insert into public.items (organisation_id, name, base_unit, alt_unit, alt_per_base, variable_weight, gst_rate)
   values ('aaaaaaaa-0000-0000-0000-000000000001', 'Whole chicken', 'g', 'pcs', 1 / 1200.0, true, 0)
 $$, 'whole chicken is kept by weight, at about 1.2 kg a piece');
+do $$ begin
+  perform public.set_item_vendors('aaaaaaaa-0000-0000-0000-0000000000a1',
+    (select id from public.items where name = 'Whole chicken'),
+    array['aaaaaaaa-5000-0000-0000-000000000001']::uuid[], 'aaaaaaaa-5000-0000-0000-000000000001');
+end $$;
 
 select lives_ok($$
   insert into t_ids select 'po2', public.save_purchase_order(

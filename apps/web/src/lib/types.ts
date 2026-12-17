@@ -49,6 +49,8 @@ export type ItemOutletSettings = {
   default_location_id: string | null; reorder_level: Num | null; reorder_qty: Num | null; max_level: Num | null; lead_time_days: number | null;
 };
 
+export type ItemOutletVendor = { organisation_id: string; outlet_id: string; item_id: string; vendor_id: string; created_at: string };
+
 export type OutletStock = {
   organisation_id: string; outlet_id: string; item_id: string; quantity: Num; value: Num; average_cost: Num | null;
   reorder_level: Num | null; reorder_qty: Num | null; below_reorder_level: boolean; is_negative: boolean;
