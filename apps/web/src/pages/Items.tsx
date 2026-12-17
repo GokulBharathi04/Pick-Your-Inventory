@@ -4,6 +4,7 @@ import { useRefData } from '../lib/refdata';
 import { useAction, useLoad } from '../lib/hooks';
 import { navigate, useRoute } from '../lib/router';
 import { run, sb, selectAll } from '../lib/supabase';
+import { useVendorTags } from '../lib/vendorTags';
 import { fmtDate, fmtNum, fmtQty, fmtRate, humanize, isoDay, toNum } from '../lib/format';
 import { fromBase, toBase, unitsFor, stockUnit } from '../lib/units';
 import type { Category, Item, ItemOutletSettings, Num, OutletStock, PackSize, VendorItem } from '../lib/types';
@@ -271,16 +272,20 @@ function PackSizes({ item, onChanged }: { item: Item; onChanged: () => void }) {
 }
 
 function OutletSettings({ item, onChanged }: { item: Item; onChanged: () => void }) {
-  const { orgId, outlet, outletId, can } = useAccess();
+  const { outlet, outletId, can } = useAccess();
   const ref = useRefData();
   const toast = useToast();
   const { busy, error, act } = useAction();
   const unit0 = stockUnit(item);
   const q = useLoad(() => run<ItemOutletSettings[]>(sb.from('item_outlet_settings').select('*').eq('outlet_id', outletId).eq('item_id', item.id)), [outletId, item.id]);
+  const tags = useVendorTags(outletId);
   const existing = q.data?.[0];
-  const [f, setF] = useState<null | { is_stocked: boolean; preferred_vendor_id: string; default_location_id: string; reorder_level: string; reorder_unit: string; reorder_qty: string; reorder_qty_unit: string; max_level: string; lead_time_days: string }>(null);
+  const tagged = tags.vendorsOf(item.id);
+  const [f, setF] = useState<null | { is_stocked: boolean; vendor_ids: string[]; preferred_vendor_id: string; default_location_id: string; reorder_level: string; reorder_unit: string; reorder_qty: string; reorder_qty_unit: string; max_level: string; lead_time_days: string }>(null);
   const form = f ?? {
-    is_stocked: existing?.is_stocked ?? true, preferred_vendor_id: existing?.preferred_vendor_id ?? '', default_location_id: existing?.default_location_id ?? '',
+    is_stocked: existing?.is_stocked ?? true, vendor_ids: tagged,
+    preferred_vendor_id: existing?.preferred_vendor_id && tagged.includes(existing.preferred_vendor_id) && ref.vendor(existing.preferred_vendor_id)?.is_active
+      ? existing.preferred_vendor_id : tagged.find(id => ref.vendor(id)?.is_active) ?? '', default_location_id: existing?.default_location_id ?? '',
     reorder_level: existing?.reorder_level != null ? String(fromBase(item, toNum(existing.reorder_level), unit0, ref.units)) : '', reorder_unit: unit0,
     reorder_qty: existing?.reorder_qty != null ? String(fromBase(item, toNum(existing.reorder_qty), unit0, ref.units)) : '', reorder_qty_unit: unit0,
     max_level: existing?.max_level != null ? String(fromBase(item, toNum(existing.max_level), unit0, ref.units)) : '',
@@ -289,21 +294,36 @@ function OutletSettings({ item, onChanged }: { item: Item; onChanged: () => void
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setF({ ...form, [k]: v });
 
   if (!outlet) return <p className="text-sm text-muted">Add an outlet first.</p>;
-  if (q.loading && !q.data) return <p className="text-sm text-muted">Loading…</p>;
+  // A failed load must not look like an empty one: Save would blank what never loaded.
+  if (q.error || tags.error) return <ErrorNote error={q.error ?? tags.error} />;
+  if ((q.loading && !q.data) || tags.loading) return <p className="text-sm text-muted">Loading…</p>;
+
+  // Vendors: the first one added is preferred; removing the preferred one moves the star to the first active vendor left.
+  const isActive = (id: string) => !!ref.vendor(id)?.is_active;
+  const firstActive = (ids: string[]) => ids.find(isActive) ?? '';
+  const addVendor = (id: string) => { if (id) setF({ ...form, vendor_ids: [...form.vendor_ids, id], preferred_vendor_id: form.preferred_vendor_id || firstActive([id]) }); };
+  const removeVendor = (id: string) => {
+    const rest = form.vendor_ids.filter(v => v !== id);
+    setF({ ...form, vendor_ids: rest, preferred_vendor_id: form.preferred_vendor_id === id ? firstActive(rest) : form.preferred_vendor_id });
+  };
 
   const save = () => act(async () => {
+    const preferred = form.preferred_vendor_id && form.vendor_ids.includes(form.preferred_vendor_id) && isActive(form.preferred_vendor_id)
+      ? form.preferred_vendor_id : firstActive(form.vendor_ids);
+    await run(sb.rpc('set_item_vendors', { p_outlet_id: outletId, p_item_id: item.id, p_vendor_ids: form.vendor_ids, p_preferred_vendor_id: preferred || null }));
     const values = {
-      is_stocked: form.is_stocked, preferred_vendor_id: form.preferred_vendor_id || null, default_location_id: form.default_location_id || null,
+      is_stocked: form.is_stocked, default_location_id: form.default_location_id || null,
       reorder_level: form.reorder_level === '' ? null : toBase(item, toNum(form.reorder_level), form.reorder_unit, ref.units),
       reorder_qty: form.reorder_qty === '' || toNum(form.reorder_qty) <= 0 ? null : toBase(item, toNum(form.reorder_qty), form.reorder_qty_unit, ref.units),
       max_level: form.max_level === '' ? null : toBase(item, toNum(form.max_level), unit0, ref.units),
       lead_time_days: form.lead_time_days === '' ? null : Math.round(toNum(form.lead_time_days)),
     };
-    if (existing) await run(sb.from('item_outlet_settings').update(values).eq('outlet_id', outletId).eq('item_id', item.id));
-    else await run(sb.from('item_outlet_settings').insert({ ...values, organisation_id: orgId, outlet_id: outletId, item_id: item.id }));
+    // set_item_vendors has created the settings row if it was missing.
+    await run(sb.from('item_outlet_settings').update(values).eq('outlet_id', outletId).eq('item_id', item.id));
     toast(`Saved for ${outlet.name}`);
     setF(null);
     q.reload();
+    tags.reload();
     onChanged();
   });
 
@@ -313,7 +333,27 @@ function OutletSettings({ item, onChanged }: { item: Item; onChanged: () => void
       <ErrorNote error={error} />
       <fieldset disabled={!can('masters.edit')} className="contents">
         <FormGrid>
-          <Field label="Preferred vendor"><Select value={form.preferred_vendor_id} onChange={v => set('preferred_vendor_id', v)} placeholder="None" options={ref.vendors.filter(v => v.is_active).map(v => ({ value: v.id, label: v.name }))} /></Field>
+          <Field label="Vendors" hint="Only these vendors can supply this item here. An item with no vendors can’t be ordered.">
+            <div className="flex flex-wrap gap-1.5">
+              {form.vendor_ids.length === 0 && <span className="text-sm text-muted">None</span>}
+              {form.vendor_ids.map(id => {
+                const v = ref.vendor(id);
+                const name = v?.name ?? 'Vendor';
+                const active = !!v?.is_active;
+                const star = form.preferred_vendor_id === id;
+                return (
+                  <span key={id} className={`inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-sm ${active ? 'bg-white' : 'bg-slate-100 text-muted'}`}>
+                    <button type="button" disabled={!active} aria-label={star ? `${name} is preferred` : `Make ${name} preferred`} title="Preferred: used for reorder suggestions"
+                      className={`${star ? 'text-amber-500' : 'text-slate-300 hover:text-amber-500'} disabled:cursor-not-allowed disabled:opacity-40`}
+                      onClick={() => set('preferred_vendor_id', id)}>★</button>
+                    {name}{active ? '' : ' (inactive)'}
+                    <button type="button" aria-label={`Remove ${name}`} className="text-muted hover:text-red-700" onClick={() => removeVendor(id)}>✕</button>
+                  </span>
+                );
+              })}
+            </div>
+          </Field>
+          <Field label="Add vendor"><Select value="" onChange={addVendor} placeholder="Choose" options={ref.vendors.filter(v => v.is_active && !form.vendor_ids.includes(v.id)).map(v => ({ value: v.id, label: v.name }))} /></Field>
           <Field label="Default storage location" hint="A kitchen or bar here is where sales take it from"><Select value={form.default_location_id} onChange={v => set('default_location_id', v)} placeholder="None" options={ref.outletLocations.map(l => ({ value: l.id, label: l.name }))} /></Field>
           <Field label="Reorder level"><QtyInput item={item} qty={form.reorder_level} unit={form.reorder_unit} onQty={v => set('reorder_level', v)} onUnit={v => set('reorder_unit', v)} /></Field>
           <Field label="Reorder quantity"><QtyInput item={item} qty={form.reorder_qty} unit={form.reorder_qty_unit} onQty={v => set('reorder_qty', v)} onUnit={v => set('reorder_qty_unit', v)} /></Field>

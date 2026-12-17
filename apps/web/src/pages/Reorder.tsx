@@ -4,6 +4,7 @@ import { useRefData } from '../lib/refdata';
 import { useAction, useLoad } from '../lib/hooks';
 import { Link, navigate } from '../lib/router';
 import { run, sb } from '../lib/supabase';
+import { useVendorTags } from '../lib/vendorTags';
 import { fmtMoney, fmtQty, toNum } from '../lib/format';
 import type { ReorderSuggestion } from '../lib/types';
 import { Button, DataTable, Empty, ErrorNote, Field, Notice, PageHeader, Section, Stat, useToast } from '../components/ui';
@@ -18,6 +19,7 @@ function ReorderInner() {
   const ref = useRefData();
   const toast = useToast();
   const { busy, error, act } = useAction();
+  const tags = useVendorTags(outletId);
   const q = useLoad(() => run<ReorderSuggestion[]>(sb.rpc('reorder_suggestions', { p_outlet_id: outletId })), [outletId]);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [qty, setQty] = useState<Record<string, string>>({});
@@ -41,7 +43,9 @@ function ReorderInner() {
   const orders = Array.from(new Map(chosen.map(r => [`${r.vendor_id}|${deliverTo(r)}`, { vendorId: r.vendor_id as string, locationId: deliverTo(r) }])).values());
   const vendors = Array.from(new Set(chosen.map(r => r.vendor_id as string)));
   const estimate = chosen.reduce((s, r) => s + toNum(qty[r.item_id]) * toNum(r.rate), 0);
-  const noVendor = rows.filter(r => !r.vendor_id).length;
+  const noVendor = rows.filter(r => !r.vendor_id);
+  const untagged = noVendor.filter(r => tags.vendorsOf(r.item_id).length === 0).length;
+  const noPrice = noVendor.length - untagged;
 
   const create = () => act(async () => {
     if (chosen.some(r => !r.location_id) && !storeId) throw new Error('Choose the store to deliver to');
@@ -67,7 +71,8 @@ function ReorderInner() {
         <Stat label="Ticked to order" value={chosen.length} hint={orders.length ? `${orders.length} order${orders.length > 1 ? 's' : ''} to ${vendors.length} vendor${vendors.length > 1 ? 's' : ''}` : undefined} />
         <Stat label="Estimated cost" value={fmtMoney(estimate)} hint="Before GST, at current vendor prices" />
       </div>
-      {noVendor > 0 && <Notice tone="warn">{noVendor} item{noVendor > 1 ? 's have' : ' has'} no vendor price, so {noVendor > 1 ? 'they' : 'it'} can’t be ordered from here. Add a rate in <Link to="/vendors" className="underline">Vendors</Link>.</Notice>}
+      {untagged > 0 && <Notice tone="warn">{untagged} item{untagged > 1 ? 's have' : ' has'} no vendor tagged. Add vendors on an item’s This outlet tab.</Notice>}
+      {noPrice > 0 && <Notice tone="warn">{noPrice} item{noPrice > 1 ? 's have' : ' has'} no vendor price, so {noPrice > 1 ? 'they' : 'it'} can’t be ordered from here. Add a rate in <Link to="/vendors" className="underline">Vendors</Link>.</Notice>}
       {!q.loading && rows.length === 0 ? (
         <Empty title="Nothing to reorder">Every item with a reorder level has enough in the store or on order. Set reorder levels on the <Link to="/items" className="text-teal-ink underline">Items</Link> screen.</Empty>
       ) : (
@@ -85,7 +90,7 @@ function ReorderInner() {
               { label: 'On order', num: true, render: r => fmtQty(r.on_order, ref.item(r.item_id)?.base_unit) },
               { label: 'Reorder level', num: true, render: r => fmtQty(r.reorder_level, ref.item(r.item_id)?.base_unit) },
               { label: 'Needed', num: true, render: r => fmtQty(r.suggested_base, ref.item(r.item_id)?.base_unit) },
-              { label: 'Vendor', render: r => ref.vendor(r.vendor_id)?.name ?? <span className="text-muted">No price</span> },
+              { label: 'Vendor', render: r => ref.vendor(r.vendor_id)?.name ?? <span className="text-muted">{tags.vendorsOf(r.item_id).length === 0 ? 'No vendor tagged' : tags.vendorsOf(r.item_id).some(id => ref.vendor(id)?.is_active) ? 'No price' : 'No active vendor'}</span> },
               { label: 'Delivered to', render: r => ref.location(deliverTo(r))?.name ?? '—' },
               { label: 'Order', num: true, render: r => r.vendor_id ? (
                 <div className="flex items-center justify-end gap-1">
