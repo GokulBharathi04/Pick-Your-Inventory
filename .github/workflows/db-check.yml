@@ -18,7 +18,8 @@ jobs:
 
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: "latest" makes setup-cli look up the release on the GitHub API, which can hit its rate limit.
+          version: 3.7.0
 
       - name: Start a fresh local database and apply all migrations and seed data
         run: supabase db start
